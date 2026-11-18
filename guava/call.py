@@ -1,6 +1,9 @@
 import json
 import logging
 import queue
+from functools import cached_property
+
+import httpx
 
 
 from .commands import (
@@ -18,6 +21,7 @@ from .commands import (
     SendAgentDTMFCommand,
     SendWebRTCMessageCommand,
     SpeedPreset,
+    BackchannelFrequency,
 )
 from . import types
 from .types import Field, Say, DTMFDigit
@@ -67,7 +71,142 @@ def _voicemail_message_instruction(message: str) -> str:
 
 
 @telemetry_client.track_class()
+class CallMetadata:
+    """Custom metadata attached to a call."""
+
+    def __init__(self, client: Client, call_id: str) -> None:
+        self._client = client
+        self._conversation_url = client.get_http_url(f"v1/conversations/{call_id}")
+        self._url = client.get_http_url(f"v1/conversations/{call_id}/metadata")
+
+    def get(self) -> dict[str, Any]:
+        """Fetch the call's custom metadata.
+
+        Returns:
+            The call's metadata, or an empty dict if none has been set.
+        """
+        response = check_response(httpx.get(self._conversation_url, headers=self._client._get_headers()))
+        return response.json()["metadata"] or {}
+
+    def replace(self, metadata: dict[str, Any]) -> None:
+        """Store custom metadata on the call, replacing any existing metadata.
+
+        The metadata is returned when fetching the conversation.
+
+        Args:
+            metadata: A JSON-serializable dict.
+        """
+        check_response(httpx.put(self._url, headers=self._client._get_headers(), json=metadata))
+
+    def patch(self, patch: dict[str, Any]) -> dict[str, Any]:
+        """Apply a JSON merge patch (RFC 7396) to the call's custom metadata.
+
+        Keys set to None are removed, nested dicts are merged recursively, and all other
+        values replace the existing value.
+
+        Args:
+            patch: A JSON-serializable dict to merge into the existing metadata.
+
+        Returns:
+            The metadata after applying the patch.
+        """
+        response = check_response(httpx.patch(self._url, headers=self._client._get_headers(), json=patch))
+        return response.json()["metadata"]
+
+
+@telemetry_client.track_class()
+class CallTags:
+    """Tags attached to a call."""
+
+    def __init__(self, client: Client, call_id: str) -> None:
+        self._client = client
+        self._conversation_url = client.get_http_url(f"v1/conversations/{call_id}")
+        self._url = client.get_http_url(f"v1/conversations/{call_id}/tags")
+
+    def get(self) -> list[str]:
+        """Fetch the call's tags.
+
+        Returns:
+            The call's tags.
+        """
+        response = check_response(httpx.get(self._conversation_url, headers=self._client._get_headers()))
+        return response.json()["tags"]
+
+    def replace(self, tags: list[str]) -> None:
+        """Set the call's tags, replacing any existing tags.
+
+        Tags can be used to filter conversations when listing them.
+
+        Args:
+            tags: A list of unique tags.
+        """
+        check_response(httpx.put(self._url, headers=self._client._get_headers(), json=tags))
+
+    def update(self, add: list[str] | None = None, remove: list[str] | None = None) -> list[str]:
+        """Add and remove tags on the call.
+
+        Adding a tag the call already has, or removing one it doesn't, is a no-op.
+
+        Args:
+            add: Tags to add.
+            remove: Tags to remove.
+
+        Returns:
+            The tags after applying the update.
+        """
+        response = check_response(httpx.patch(
+            self._url,
+            headers=self._client._get_headers(),
+            json={"add": add or [], "remove": remove or []},
+        ))
+        return response.json()["tags"]
+
+    def add(self, *tags: str) -> list[str]:
+        """Add tags to the call. Tags the call already has are ignored.
+
+        Args:
+            *tags: Tags to add.
+
+        Returns:
+            The tags after adding.
+        """
+        # The server rejects duplicates.
+        return self.update(add=list(dict.fromkeys(tags)))
+
+    def remove(self, *tags: str) -> list[str]:
+        """Remove tags from the call. Tags the call doesn't have are ignored.
+
+        Args:
+            *tags: Tags to remove.
+
+        Returns:
+            The tags after removing.
+        """
+        return self.update(remove=list(dict.fromkeys(tags)))
+
+
+@telemetry_client.track_class()
 class BaseCall:
+    def __init__(self, call_id: str) -> None:
+        self._call_id = call_id
+
+    @cached_property
+    def _client(self) -> Client:
+        """Construct client lazily."""
+        return Client()
+
+    @cached_property
+    def metadata(self) -> CallMetadata:
+        return CallMetadata(self._client, self._call_id)
+
+    @cached_property
+    def tags(self) -> CallTags:
+        return CallTags(self._client, self._call_id)
+
+    @property
+    def id(self) -> str:
+        return self._call_id
+
     def send_command(self, command: Command):
         raise NotImplementedError()
 
@@ -90,7 +229,8 @@ class BaseCall:
             agent_purpose: Optional[str] = None,
             voice: Optional[str] = None,
             pronunciations: Optional[dict[str, str]] = None,
-            speech_speed: Optional[SpeedPreset] = None
+            speech_speed: Optional[SpeedPreset] = None,
+            backchannel_frequency: Optional[BackchannelFrequency] = None,
     ):
         self.send_command(
             SetPersona(
@@ -99,7 +239,8 @@ class BaseCall:
                 agent_purpose=agent_purpose,
                 voice=voice,
                 tts_replacements=pronunciations,
-                tts_speed=speech_speed
+                tts_speed=speech_speed,
+                backchannel_frequency=backchannel_frequency,
             )
         )
 
@@ -110,7 +251,7 @@ class BaseCall:
         self.send_command(ReadScriptCommand(script=script))
 
     def add_info(self, label: str, info: Any):
-        self.send_instruction(f"Here is some information about the following topic {label}:\n{json.dumps(info, indent=2)}")
+        self.send_instruction(f"Here is some information about the following topic {label}:\n{json.dumps(info, indent=2, ensure_ascii=False)}")
 
     def send_instruction(self, instruction: str):
         self.send_command(SendInstructionCommand(instruction=instruction))
@@ -179,8 +320,7 @@ class RemoteCall(BaseCall):
     """Controls a call from outside the process handling it."""
 
     def __init__(self, call_id: str) -> None:
-        self._call_id = call_id
-        self._client = Client()
+        super().__init__(call_id)
 
     @override
     def send_command(self, command: Command):
@@ -193,8 +333,8 @@ class RemoteCall(BaseCall):
 
 @telemetry_client.track_class()
 class Call(BaseCall):
-    def __init__(self, session_id: str, call_info: CallInfo) -> None:
-        self._session_id = session_id
+    def __init__(self, call_id: str, call_info: CallInfo) -> None:
+        super().__init__(call_id)
         self._call_info = call_info
 
         self._command_queue: queue.Queue[Command | CommandQueueEnd] = queue.Queue()
@@ -205,10 +345,6 @@ class Call(BaseCall):
         # Set by Agent._init_call if an edge wake trigger started this call.
         self._edge_trigger: str | None = None
 
-    @property
-    def id(self) -> str:
-        return self._session_id
-    
     @property
     def call_info(self) -> CallInfo:
         return self._call_info

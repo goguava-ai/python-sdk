@@ -63,6 +63,7 @@ from .commands import (
     ActionCandidate,
     ExpertErrorCommand,
     SpeedPreset,
+    BackchannelFrequency,
     validate_speed_preset,
 )
 from guava.call_controller import CommandQueueEnd
@@ -125,7 +126,7 @@ class SuggestedAction(BaseModel):
 
 @telemetry_client.track_class()
 class Agent:
-    def __init__(self, name: Optional[str] = None, organization: Optional[str] = None, purpose: Optional[str] = None, voice: Optional[str] = None, pronunciations: Optional[dict[str, str]] = None, accept_dtmf=True, speech_speed: Optional[SpeedPreset] = None):
+    def __init__(self, name: Optional[str] = None, organization: Optional[str] = None, purpose: Optional[str] = None, voice: Optional[str] = None, pronunciations: Optional[dict[str, str]] = None, accept_dtmf=True, speech_speed: Optional[SpeedPreset] = None, backchannel_frequency: Optional[BackchannelFrequency] = None):
         self._name: Optional[str] = name
         self._organization: Optional[str] = organization
         self._purpose: Optional[str] = purpose
@@ -134,6 +135,7 @@ class Agent:
         self._accept_dtmf_for_numbers = accept_dtmf
         validate_speed_preset(speech_speed)  # Validate the preset name early, at construction.
         self._speech_speed: Optional[SpeedPreset] = speech_speed
+        self._backchannel_frequency: Optional[BackchannelFrequency] = backchannel_frequency
 
         self._client = Client()
 
@@ -646,6 +648,7 @@ class Agent:
             voice=self._voice,
             pronunciations=self._tts_replacements,
             speech_speed=self._speech_speed,
+            backchannel_frequency=self._backchannel_frequency,
         )
         call.send_command(
             RegisteredHooksCommand(

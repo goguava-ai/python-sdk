@@ -88,7 +88,7 @@ class ActionRequestEvent(BaseEvent):
 class ActionItemCompletedEvent(BaseEvent):
     event_type: Literal["action-item-done"] = "action-item-done"
     key: str
-    payload: Any # will be the attributes in GuavaField model in smoothbrain/fields.py
+    payload: Any # The field's collected value, returned by Call.get_field().
 
 class TaskCompletedEvent(BaseEvent):
     event_type: Literal["task-done"] = "task-done"

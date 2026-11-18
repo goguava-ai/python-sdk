@@ -18,6 +18,7 @@ agent = Agent(
     organization="Thai Palace",
     purpose="Helping callers join the restaurant waitlist",
     voice="grace",
+    backchannel_frequency="low",
 )
 
 

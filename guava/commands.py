@@ -98,6 +98,9 @@ def validate_speed_preset(speed: Optional[SpeedPreset]) -> None:
             f"speed must be one of {list(get_args(SpeedPreset))} (got {speed!r})"
         )
 
+BackchannelFrequency = Literal["low", "medium", "high"]
+
+
 class SetPersona(BaseModel):
     command_type: Literal["set-persona"] = "set-persona"
     agent_name: Optional[str] = None
@@ -106,6 +109,7 @@ class SetPersona(BaseModel):
     voice: Optional[str] = None
     tts_speed: Optional[SpeedPreset] = None
     tts_replacements: Optional[dict[str, str]] = None
+    backchannel_frequency: Optional[BackchannelFrequency] = None
 
     @model_validator(mode="after")
     def _no_empty_replacement_keys(self):

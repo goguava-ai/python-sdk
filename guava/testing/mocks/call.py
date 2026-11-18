@@ -1,6 +1,8 @@
 import secrets
 
 from guava.call import Call
+from guava.testing.mocks.metadata import MockCallMetadata
+from guava.testing.mocks.tags import MockCallTags
 from guava.types.call_info import PSTNCallInfo, CallInfo
 from typing import Any
 from guava.commands import (
@@ -11,11 +13,13 @@ from guava.commands import (
 class MockCall(Call):
     def __init__(
         self,
-        session_id: str | None = None,
+        call_id: str | None = None,
         call_info: CallInfo = PSTNCallInfo(from_number="+15555555555", to_number="+15555555555"),
     ) -> None:
-        self._session_id = session_id or "mock-" + secrets.token_hex(6)
+        self._call_id = call_id or "mock-" + secrets.token_hex(6)
         self._call_info = call_info
+        self.metadata = MockCallMetadata()
+        self.tags = MockCallTags()
 
         self._command_queue: list[Command] = []
         self._field_values: dict[str, Any] = {}
