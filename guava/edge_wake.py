@@ -4,6 +4,9 @@ Each function runs a blocking loop on a daemon thread, waiting for its
 trigger condition, then POSTing to the edge server's trigger-local-call
 endpoint.  All three share the same guard pattern: acquire the trigger
 lock, confirm the agent is idle, then fire.
+
+The wakeword listens to the edge server's microphone stream between calls
+(guava-audio captures it), so it needs no audio library of its own.
 """
 
 from __future__ import annotations
@@ -11,11 +14,12 @@ from __future__ import annotations
 import logging
 import select
 import sys
-import threading
 import time
 from typing import TYPE_CHECKING, Callable
 
 import httpx
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus, InvalidURI
+from websockets.sync.client import connect as ws_connect
 
 from .utils import check_response
 
@@ -78,79 +82,79 @@ def _fire_trigger(
 
 
 AUDIO_STALL_TIMEOUT = 10
+# 80 ms of 16 kHz audio: what nanowakeword's own microphone loop feeds predict().
+WAKEWORD_CHUNK_BYTES = 1280 * 2
 
 
-def _has_microphone() -> bool:
-    """Whether PortAudio has a default input device. A fresh PyAudio instance
-    is needed each time, since PortAudio only enumerates devices on init
-    (the loop re-checks after each call, in case the mic was unplugged)."""
-    import pyaudio
+def run_wakeword_loop(agent: Agent, trigger_url: str, wake_audio_url: str) -> None:
+    """Listen for the wakeword between calls, on the edge server's microphone
+    stream (16 kHz i16 PCM), and start a call when it's heard."""
+    import numpy as np
 
-    pa = pyaudio.PyAudio()
-    try:
-        pa.get_default_input_device_info()
-        return True
-    except OSError:
-        return False
-    finally:
-        pa.terminate()
-
-
-def run_wakeword_loop(agent: Agent, trigger_url: str) -> None:
     interp = agent._wakeword_interpreter
 
     while True:
         agent._edge_idle.wait()
-        # Without this, nanowakeword's listener thread dies opening the stream
-        # and the stall watchdog below restarts it forever. guava-edge shuts
-        # down on a missing microphone too, so there's nothing to wait for.
-        if not _has_microphone():
-            logger.error("No microphone found; wakeword detection stopped.")
-            return
-        detected = threading.Event()
-        last_frame = time.monotonic()
+        detected = False
         streak = 0
         last_detection = 0.0
-
-        def _on_score(verifier: float, gate: float) -> None:
-            nonlocal streak, last_detection, last_frame
-            last_frame = time.monotonic()
-            now = last_frame
-            if verifier >= WAKEWORD_THRESHOLD:
-                streak += 1
-                if streak >= WAKEWORD_PATIENCE and (now - last_detection) > WAKEWORD_COOLDOWN:
-                    logger.debug("Wakeword Score (score=%.3f, streak=%d)", verifier, streak)
-                    logger.info("Wakeword detected")
-                    last_detection = now
-                    streak = 0
-                    interp.reset()
-                    detected.set()
-            else:
-                streak = 0
-
         try:
-            interp.listen(
-                on_score=_on_score,
-                threshold=999.0,
-                cooldown=0.1,
-                blocking=False,
+            with ws_connect(
+                wake_audio_url,
+                additional_headers=agent._client._get_headers(),
+                open_timeout=10,
+                close_timeout=2,
+            ) as ws:
+                interp.reset()
+                pending = bytearray()
+                while not detected:
+                    try:
+                        message = ws.recv(timeout=AUDIO_STALL_TIMEOUT)
+                    except TimeoutError:
+                        # No audio flows during a call; otherwise reconnect.
+                        if agent._edge_idle.is_set():
+                            logger.warning("No audio for %ds, reconnecting the wakeword listener…", AUDIO_STALL_TIMEOUT)
+                        break
+                    if not agent._edge_idle.is_set():
+                        break
+                    if isinstance(message, bytes):
+                        pending.extend(message)
+                    while len(pending) >= WAKEWORD_CHUNK_BYTES and not detected:
+                        chunk = np.frombuffer(bytes(pending[:WAKEWORD_CHUNK_BYTES]), dtype=np.int16)
+                        del pending[:WAKEWORD_CHUNK_BYTES]
+                        interp.predict(chunk)
+                        verifier = interp.verifier_score
+                        if verifier >= WAKEWORD_THRESHOLD:
+                            streak += 1
+                            now = time.monotonic()
+                            if streak >= WAKEWORD_PATIENCE and (now - last_detection) > WAKEWORD_COOLDOWN:
+                                logger.debug("Wakeword Score (score=%.3f, streak=%d)", verifier, streak)
+                                logger.info("Wakeword detected")
+                                last_detection = now
+                                interp.reset()
+                                detected = True
+                        else:
+                            streak = 0
+        except InvalidStatus as e:
+            # The server is up but refused the stream, so retrying won't help.
+            logger.error(
+                "The edge server refused the wakeword audio stream (HTTP %d). Wakeword detection stopped.",
+                e.response.status_code,
             )
-            stalled = False
-            while not detected.wait(timeout=AUDIO_STALL_TIMEOUT):
-                if time.monotonic() - last_frame > AUDIO_STALL_TIMEOUT:
-                    logger.warning("No audio frames for %ds, restarting wakeword listener…", AUDIO_STALL_TIMEOUT)
-                    interp.stop()
-                    stalled = True
-                    break
-            else:
-                interp.stop()
-        except Exception:
-            logger.exception("Wakeword listener raised an exception")
-            break
-
-        if stalled:
+            return
+        except (OSError, InvalidURI, InvalidHandshake, ConnectionClosed):
+            # The edge server isn't up yet, or went away: try again shortly.
+            # (TimeoutError, from a slow open, is an OSError.)
+            logger.debug("Wakeword audio stream unavailable, retrying", exc_info=True)
+            time.sleep(1)
             continue
-        _fire_trigger(agent, "wakeword", trigger_url)
+        except Exception:
+            # The wakeword model or onnxruntime failed: retrying won't fix it.
+            logger.exception("Wakeword listener raised an exception. Wakeword detection stopped.")
+            return
+
+        if detected:
+            _fire_trigger(agent, "wakeword", trigger_url)
 
 
 def run_wake_loop(

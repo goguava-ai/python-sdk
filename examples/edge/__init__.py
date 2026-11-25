@@ -6,8 +6,7 @@ These need the Guava Edge runtime:
     python -m guava.examples.edge.plant
 
 The first run installs what's missing from the `wakeword` extra into the current
-environment, after installing PortAudio with Homebrew (pyaudio builds against it), the
-same way `guava run --edge` does for an agent project.
+environment, the same way `guava run --edge` does for an agent project.
 
 Importing this package starts the local guava-edge server (unless one is already running,
 e.g. under `guava run --edge`) and points the SDK at it. It shuts down when Python exits.
@@ -30,17 +29,7 @@ LOCAL_BASE_URL = "http://127.0.0.1:8080"
 STARTUP_TIMEOUT = 120
 
 # The modules the `wakeword` extra installs (see pyproject.toml).
-WAKEWORD_MODULES = ("nanowakeword", "onnxruntime", "pyaudio")
-
-
-# Where Homebrew and MacPorts put libportaudio.
-PORTAUDIO_LIB_DIRS = (
-    "/opt/homebrew/lib",
-    "/opt/homebrew/opt/portaudio/lib",
-    "/usr/local/lib",
-    "/usr/local/opt/portaudio/lib",
-    "/opt/local/lib",
-)
+WAKEWORD_MODULES = ("nanowakeword", "onnxruntime", "numpy")
 
 
 def _run(argv: list[str], what: str) -> None:
@@ -51,25 +40,6 @@ def _run(argv: list[str], what: str) -> None:
         sys.exit(f"Failed to run {argv[0]}: {e}")
     if status != 0:
         sys.exit(f"`{' '.join(argv)}` failed (exit code {status}).")
-
-
-def _ensure_portaudio() -> None:
-    """pyaudio has no macOS wheels and builds from source against PortAudio."""
-    if sys.platform != "darwin" or any(
-        Path(d, "libportaudio.dylib").exists() for d in PORTAUDIO_LIB_DIRS
-    ):
-        return
-    brew = shutil.which("brew") or next(
-        (b for b in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew") if Path(b).exists()),
-        None,
-    )
-    if brew is None:
-        sys.exit(
-            "The edge examples need the PortAudio library, and Homebrew wasn't found to "
-            "install it.\nInstall Homebrew (https://brew.sh), or install PortAudio "
-            "yourself, then try again:\n  brew install portaudio"
-        )
-    _run([brew, "install", "portaudio"], "Installing PortAudio (needed for microphone input)")
 
 
 def _wakeword_requirements() -> list[str]:
@@ -94,8 +64,6 @@ def _ensure_wakeword_extra() -> None:
         file=sys.stderr,
         flush=True,
     )
-    if "pyaudio" in missing:
-        _ensure_portaudio()
 
     requirements = _wakeword_requirements()
     if importlib.util.find_spec("pip") is not None:

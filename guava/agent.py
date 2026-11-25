@@ -809,7 +809,8 @@ class Agent:
         trigger_url = self._client.get_http_url("api/trigger-local-call")
 
         if has_wakeword:
-            create_daemon_thread(run_wakeword_loop, self, trigger_url).start()
+            wake_audio_url = self._client.get_websocket_url("v2/edge/wake-audio")
+            create_daemon_thread(run_wakeword_loop, self, trigger_url, wake_audio_url).start()
             logger.debug("Wakeword detection active.")
 
         if has_wake:

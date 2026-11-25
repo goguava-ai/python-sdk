@@ -1,6 +1,6 @@
 [project]
 name = "guava-sdk"
-version = "0.53.0"
+version = "0.54.0"
 description = "The official Python SDK for building Guava voice agents."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,7 +19,7 @@ chromadb = ["chromadb>=0.6.0"]
 pinecone = ["pinecone>=5.0.0"]
 genai = ["google-genai>=1.55.0"]
 openai = ["openai>=2.8.1"]
-wakeword = ["nanowakeword>=2.1.0", "onnxruntime>=1.15.0,<=1.26.0", "pyaudio>=0.2.14"]
+wakeword = ["nanowakeword>=2.1.0", "onnxruntime>=1.15.0,<=1.26.0", "numpy>=2"]
 
 [dependency-groups]
 dev = [
@@ -59,7 +59,7 @@ exclude = ["internal"]
 only-include = ["guava", "pyproject.toml", "README.md"]
 
 [tool.ty.analysis]
-replace-imports-with-any = ["nanowakeword.**", "pyaudio.**", "matplotlib.**"]
+replace-imports-with-any = ["nanowakeword.**", "matplotlib.**"]
 
 # internal/ contains legacy examples that still use the deprecated CallController
 # API; suppress deprecation warnings there.
